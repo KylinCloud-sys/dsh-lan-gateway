@@ -1,4 +1,4 @@
-﻿/**
+/**
  * End-to-end check of the proxy path against a live upstream.
  *
  * The point of this test is the part that is easy to get wrong: the gateway must
@@ -10,7 +10,7 @@
  */
 import http from 'node:http'
 import { EventEmitter } from 'node:events'
-import { apply, Config, resolveConfig } from '../lib/index.js'
+import { apply, Config, resolveConfig, deviceCredential, withoutDeviceCookies } from '../lib/index.js'
 
 const results = []
 function check(name, run) {
@@ -36,6 +36,17 @@ function startUpstream() {
   })
 }
 
+/** Upstream that answers a fixed status/body, used to prove auth responses pass through. */
+function startStatusUpstream(status, body) {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(status, { 'content-type': 'text/html; charset=utf-8' })
+    res.end(body)
+  })
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }))
+  })
+}
+
 function closeServer(server) {
   return new Promise((resolve) => {
     server.closeAllConnections?.()
@@ -55,7 +66,7 @@ function freePort() {
 }
 
 /** Minimal Cordis context: only what the plugin actually touches. */
-function fakeContext(webServerRef) {
+function fakeContext(webServerRef, services = {}) {
   const logs = []
   const handlers = new Map()
   const record = (level) => (message) => logs.push(`${level}: ${message}`)
@@ -69,7 +80,7 @@ function fakeContext(webServerRef) {
     ctx: {
       get(name) {
         if (name === 'webServer') return webServerRef.current
-        return undefined
+        return services[name]
       },
       on(name, handler) { handlers.set(name, handler) },
       effect(factory) { cleanup = factory() },
@@ -143,7 +154,10 @@ const webServer = {
     getOrigin: () => `http://127.0.0.1:${String(upstreamA.port)}`,
   },
 }
-const { ctx, logs } = fakeContext(webServer)
+const { ctx, logs } = fakeContext(webServer, {
+  // 旧版本会调用这个服务做 303 token 跳转；新版本必须完全忽略它。
+  connection: { authenticatedUrl: () => 'http://127.0.0.1:3080/?token=fake' },
+})
 const config = resolveConfig({ listeners: [{ host: '127.0.0.1', port: listenerPort }] })
 apply(ctx, config)
 
@@ -171,6 +185,24 @@ check('gateway follows a moved upstream without touching its own config', () => 
 check('gateway reports the listener it brought up', () => {
   assert(logs.some((line) => line.includes(String(listenerPort))), `logs = ${logs.join(' | ')}`)
 })
+
+// A fake legacy connection service that would previously trigger the token 303 redirect.
+// The gateway must now pass the upstream 401 through untouched and leave auth to DSH.
+const authUpstream = await startStatusUpstream(401, 'dsh authentication required')
+webServer.current = {
+  host: '127.0.0.1',
+  port: authUpstream.port,
+  protocol: 'http:',
+  getOrigin: () => `http://127.0.0.1:${String(authUpstream.port)}`,
+}
+const authResponse = await fetch(`http://127.0.0.1:${listenerPort}/`)
+const authBody = await authResponse.text()
+check('401 responses pass through without gateway token/cookie redirect', () => {
+  assert(authResponse.status === 401, `status = ${authResponse.status}`)
+  assert(authResponse.headers.get('location') === null, 'gateway must not add a Location redirect')
+  assert(authBody === 'dsh authentication required', `body = ${authBody}`)
+})
+await closeServer(authUpstream.server)
 
 await closeServer(upstreamB.server)
 
@@ -280,6 +312,30 @@ check('a listener on 3080 is not a conflict before the host webserver is ready',
   assert(notReadyContext.logs.some((line) => line.includes('网关已启动')), `logs = ${notReadyContext.logs.join(' | ')}`)
 })
 await notReadyContext.dispose()
+
+const statePort = await freePort()
+const stateConfig = Config['~standard'].validate({ listeners: [{ host: '127.0.0.1', port: statePort }] }).value
+const stateContext = fakeContext(retryWebServer)
+apply(stateContext.ctx, stateConfig)
+await waitUntil(() => stateConfig.bindStates.get().some((row) => row.port === statePort), 1000)
+check('bindStates reports access URLs for the settings page', () => {
+  const row = stateConfig.bindStates.get().find((item) => item.port === statePort)
+  assert(row !== undefined, 'missing bind state row')
+  assert(Array.isArray(row.urls) && row.urls.includes(`http://127.0.0.1:${String(statePort)}`), `urls = ${JSON.stringify(row.urls)}`)
+})
+await stateContext.dispose()
+
+check('auth cookies produce stable device fingerprints and can be stripped', () => {
+  const suffix = 'A'.repeat(43)
+  const request = { headers: { cookie: `other=1; dsh-auth-${suffix}=secret; dsh-remote-${suffix}=remote` } }
+  const credential = deviceCredential(request)
+  assert(credential !== undefined, 'expected a DSH auth cookie')
+  assert(/^[0-9a-f]{16}$/u.test(credential.id), `bad device id: ${credential.id}`)
+  const stripped = withoutDeviceCookies(request.headers.cookie)
+  assert(!stripped.includes('dsh-auth-'), `auth cookie survived: ${stripped}`)
+  assert(!stripped.includes('dsh-remote-'), `remote cookie survived: ${stripped}`)
+  assert(stripped.includes('other=1'), 'unrelated cookie was removed')
+})
 
 await retryContext.dispose()
 await manualContext.dispose()

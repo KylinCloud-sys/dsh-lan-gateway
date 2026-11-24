@@ -66,7 +66,7 @@ function makeDocument(execResult) {
 }
 
 /** 在隔离的 vm 上下文里执行 client.js 工厂，返回它安装后的 navigator。 */
-function runClientFactory({ clipboard, execResult = true }) {
+function runClientFactory({ clipboard, execResult = true, desktop = false } = {}) {
   let definition
   const window = { __ModuleLoader__: { load: (value) => { definition = value } } }
   const { document, state } = makeDocument(execResult)
@@ -80,17 +80,47 @@ function runClientFactory({ clipboard, execResult = true }) {
     setTimeout,
     clearTimeout,
     Promise,
+    ...(desktop ? { dshDesktop: { protocolVersion: 1 } } : {}),
   })
   runInContext(source, context, { filename: 'client.js' })
   assert(definition !== undefined, 'client.js 没有注册模块定义')
 
-  const React = { createElement: () => ({}) }
+  const React = { createElement: () => ({}), Component: class {} }
   const created = definition.factory((id) => {
     if (id === 'react') return React
     throw new Error(`unexpected require: ${id}`)
   })
   assert(created && typeof created.apply === 'function', '插件没有返回 apply')
-  return { navigator, state }
+  return { navigator, state, created }
+}
+
+/** 记录 settings.section 注册的假 Cordis 客户端上下文。 */
+function makePluginContext() {
+  const registrations = []
+  const slots = {
+    inject(_name, register) { register() },
+    register(options, component) {
+      registrations.push({ options, component })
+      return () => {}
+    },
+  }
+  const scope = {
+    slots,
+    effect(factory) { factory(); return () => {} },
+    remote: { remoteConnection: {} },
+  }
+  const ctx = {
+    configForms: {
+      get() { return {} },
+      whileServed(_namespaces, register) { return register([]) },
+    },
+    slots,
+    effect(factory) { factory(); return () => {} },
+    inject(dependencies, callback) {
+      if (dependencies.includes('remote.remoteConnection')) callback(scope)
+    },
+  }
+  return { ctx, registrations }
 }
 
 await check('client.js 在原生 clipboard 缺失时安装兼容实现', () => {
@@ -121,6 +151,24 @@ await check('原生 clipboard 可用时不做任何替换', () => {
   const native = { writeText: async () => {} }
   const { navigator } = runClientFactory({ clipboard: native })
   assert(navigator.clipboard === native, '原生 clipboard 被替换了')
+})
+
+await check('桌面端会额外注册「远程连接」设置项', () => {
+  const { created } = runClientFactory({ clipboard: undefined, desktop: true })
+  const { ctx, registrations } = makePluginContext()
+  created.apply(ctx)
+  const ids = registrations.map(({ options }) => options.id)
+  assert(ids.includes('lan-gateway'), `缺少局域网网关设置项，实际 = ${ids.join(', ')}`)
+  assert(ids.includes('lan-gateway-remote'), `缺少远程连接设置项，实际 = ${ids.join(', ')}`)
+})
+
+await check('非桌面端不会重复注册「远程连接」设置项', () => {
+  const { created } = runClientFactory({ clipboard: undefined })
+  const { ctx, registrations } = makePluginContext()
+  created.apply(ctx)
+  const ids = registrations.map(({ options }) => options.id)
+  assert(ids.includes('lan-gateway'), `缺少局域网网关设置项，实际 = ${ids.join(', ')}`)
+  assert(!ids.includes('lan-gateway-remote'), `不应在浏览器端重复注册远程连接设置项，实际 = ${ids.join(', ')}`)
 })
 
 for (const [ok, name] of results) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}`)
