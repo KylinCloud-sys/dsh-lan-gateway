@@ -95,7 +95,7 @@ function runClientFactory({ clipboard, execResult = true, desktop = false } = {}
 }
 
 /** 记录 settings.section 注册的假 Cordis 客户端上下文。 */
-function makePluginContext() {
+function makePluginContext(uiWorkspace) {
   const registrations = []
   const slots = {
     inject(_name, register) { register() },
@@ -116,6 +116,7 @@ function makePluginContext() {
     },
     slots,
     effect(factory) { factory(); return () => {} },
+    get(name) { return name === 'uiWorkspace' ? uiWorkspace : undefined },
     inject(dependencies, callback) {
       if (dependencies.includes('remote.remoteConnection')) callback(scope)
     },
@@ -169,6 +170,18 @@ await check('非桌面端不会重复注册「远程连接」设置项', () => {
   const ids = registrations.map(({ options }) => options.id)
   assert(ids.includes('lan-gateway'), `缺少局域网网关设置项，实际 = ${ids.join(', ')}`)
   assert(!ids.includes('lan-gateway-remote'), `不应在浏览器端重复注册远程连接设置项，实际 = ${ids.join(', ')}`)
+})
+
+await check('局域网下载的共享目录使用客户端目录选择服务', () => {
+  const uiWorkspace = { pickDirectory: async () => null }
+  const { created } = runClientFactory({ clipboard: undefined })
+  const { ctx, registrations } = makePluginContext(uiWorkspace)
+  created.apply(ctx)
+  const gateway = registrations.find(({ options }) => options.id === 'lan-gateway')
+  const injected = gateway.options.inject()
+  assert(injected.uiWorkspace === uiWorkspace, '设置页没有拿到 uiWorkspace 目录选择服务')
+  assert(source.includes('uiWorkspace.pickDirectory()'), '客户端没有调用 uiWorkspace.pickDirectory()')
+  assert(!source.includes("placeholder: '共享目录绝对路径'"), '共享目录输入框仍然存在')
 })
 
 for (const [ok, name] of results) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}`)

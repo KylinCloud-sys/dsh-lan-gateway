@@ -9,3 +9,12 @@
         listeners:
           - host: 0.0.0.0
             port: 3081
+# 让 DSH 自带的 Token / Remote 认证 Cookie 长期有效（默认 30 天）。
+# 网关使用稳定回环 Host 后，认证 cookie 不会因 DSH 重启换端口而失效；
+# 这里把绝对有效期延长到一年，减少周期性重新授权。
+- id: authentication-token
+  config:
+    cookieMaxAgeDays: 365
+- id: remote-connection
+  config:
+    cookieMaxAgeDays: 365

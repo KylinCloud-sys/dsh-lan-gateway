@@ -9,8 +9,18 @@
  * Runs with plain Node (global fetch, no dependencies).
  */
 import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { apply, Config, resolveConfig, deviceCredential, withoutDeviceCookies } from '../lib/index.js'
+
+// 测试必须隔离设备状态文件，不能改写真实 profile 里的授权设备记录。
+const TEST_STATE_DIR = mkdtempSync(path.join(os.tmpdir(), 'dsh-lan-gateway-test-'))
+process.env.DSH_PROFILE_DIR = TEST_STATE_DIR
+process.on('exit', () => {
+  try { rmSync(TEST_STATE_DIR, { recursive: true, force: true }) } catch {}
+})
 
 const results = []
 function check(name, run) {
@@ -26,10 +36,10 @@ function assert(condition, message) {
 }
 
 /** Echo back what the upstream actually received. */
-function startUpstream() {
+function startUpstream(label = '') {
   const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' })
-    res.end(JSON.stringify({ host: req.headers.host, url: req.url, method: req.method }))
+    res.end(JSON.stringify({ host: req.headers.host, url: req.url, method: req.method, upstream: label }))
   })
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }))
@@ -142,8 +152,8 @@ async function waitForListener(port, timeoutMs = 5000) {
   }
 }
 
-const upstreamA = await startUpstream()
-const upstreamB = await startUpstream()
+const upstreamA = await startUpstream('A')
+const upstreamB = await startUpstream('B')
 const listenerPort = await freePort()
 
 const webServer = {
@@ -163,9 +173,10 @@ apply(ctx, config)
 
 const first = await waitForListener(listenerPort)
 
-check('gateway forwards to the port the host actually bound', () => {
-  assert(first.host === `127.0.0.1:${String(upstreamA.port)}`, `Host seen by upstream = ${first.host}`)
+check('gateway uses a stable loopback Host instead of the upstream random port', () => {
+  assert(first.host === `127.0.0.1:${String(listenerPort)}`, `Host seen by upstream = ${first.host}`)
   assert(first.url === '/ping', `path seen by upstream = ${first.url}`)
+  assert(first.upstream === 'A', `upstream = ${first.upstream}`)
 })
 
 // DSH restarts or is reconfigured: same listener, brand-new upstream port.
@@ -178,8 +189,9 @@ webServer.current = {
 }
 const second = await waitForListener(listenerPort)
 
-check('gateway follows a moved upstream without touching its own config', () => {
-  assert(second.host === `127.0.0.1:${String(upstreamB.port)}`, `Host seen by upstream = ${second.host}`)
+check('gateway keeps the same stable Host when the upstream moves', () => {
+  assert(second.host === `127.0.0.1:${String(listenerPort)}`, `Host seen by upstream = ${second.host}`)
+  assert(second.upstream === 'B', `upstream = ${second.upstream}`)
 })
 
 check('gateway reports the listener it brought up', () => {
