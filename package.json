@@ -1,6 +1,6 @@
 {
   "name": "dsh-lan-gateway",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "description": "DSH 局域网网关插件：网关自身只监听和反向代理，登录与设备授权交给 DSH 本体；使用稳定 Host 和长期认证 Cookie 避免 DSH 重启后重复授权；桌面端额外显示「远程连接」设置页，支持登录链接、配对审批、设备记录（改名、设备组）与撤销；另有局域网下载入口（系统目录选择窗口）和 lan_download 工具。",
   "keywords": [
     "dsh",

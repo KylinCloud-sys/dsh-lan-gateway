@@ -188,10 +188,14 @@ try {
   })
   const source = path.join(TEST_STATE_DIR, '外部文件.txt')
   writeFileSync(source, 'hello')
+  const beforePublish = await tool.execute({ action: 'status' })
+  await check('lan_download status returns lightweight state without files', () => {
+    assert(beforePublish.ok === true && !('files' in beforePublish), JSON.stringify(beforePublish))
+  })
   const published = await tool.execute({ action: 'publish', path: source })
   await check('lan_download publish copies the file and returns all links', () => {
     assert(published.ok === true && published.enabled === true, JSON.stringify(published))
-    assert(published.files.some((file) => file.name === '外部文件.txt'), JSON.stringify(published.files))
+    assert(!('files' in published), 'publish must not return a file listing')
     assert(published.links.some((link) => link.endsWith(`/lan-download/${encodeURIComponent('外部文件.txt')}`)), JSON.stringify(published.links))
     assert(tool.output.render({ action: 'publish' }, published)[0].text.includes(published.links[0]), 'render omits links')
   })
@@ -199,6 +203,7 @@ try {
   const afterStop = await fetch(url)
   await check('lan_download stop disables the public download route', async () => {
     assert(stopped.ok === true && stopped.enabled === false, JSON.stringify(stopped))
+    assert(!('files' in stopped), 'stop must not return a file listing')
     assert(afterStop.status === 404, String(afterStop.status))
   })
 } finally {
