@@ -144,14 +144,14 @@ try {
     assert(initial.status === 200 && value.enabled === false, initial.text)
     assert(value.urls.includes(`http://127.0.0.1:${listenerPort}`), JSON.stringify(value.urls))
     assert(value.urls.includes(`http://127.0.0.1:${listenerPortB}`), JSON.stringify(value.urls))
+    assert(!('files' in value), 'settings status must not include the file list')
   })
 
   const configured = await invoke(routes.get('/lan-gateway/download/config').handler, 'POST', { directory: shareDir })
   const configuredValue = JSON.parse(configured.text)
-  await check('setting the shared directory persists and lists files with all links', () => {
+  await check('setting the shared directory persists without returning a file list', () => {
     assert(configured.status === 200 && configuredValue.directory === shareDir, configured.text)
-    assert(configuredValue.files.length === 1 && configuredValue.files[0].name === '资料 1.txt', configured.text)
-    assert(configuredValue.files[0].links.includes(`http://127.0.0.1:${listenerPort}/lan-download/${encodeURIComponent('资料 1.txt')}`), configured.text)
+    assert(!('files' in configuredValue), configured.text)
   })
 
   const toggled = await invoke(routes.get('/lan-gateway/download/toggle').handler, 'POST', { enabled: true })
