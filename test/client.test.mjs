@@ -115,8 +115,8 @@ function makePluginContext(uiWorkspace) {
       whileServed(_namespaces, register) { return register([]) },
     },
     slots,
+    uiWorkspace,
     effect(factory) { factory(); return () => {} },
-    get(name) { return name === 'uiWorkspace' ? uiWorkspace : undefined },
     inject(dependencies, callback) {
       if (dependencies.includes('remote.remoteConnection')) callback(scope)
     },
@@ -176,6 +176,7 @@ await check('局域网下载的共享目录使用客户端目录选择服务', (
   const uiWorkspace = { pickDirectory: async () => null }
   const { created } = runClientFactory({ clipboard: undefined })
   const { ctx, registrations } = makePluginContext(uiWorkspace)
+  assert(Array.isArray(created.inject) && created.inject.includes('uiWorkspace'), '客户端插件没有声明 uiWorkspace 依赖')
   created.apply(ctx)
   const gateway = registrations.find(({ options }) => options.id === 'lan-gateway')
   const injected = gateway.options.inject()
